@@ -1,0 +1,13 @@
+{
+  "name": "Plan demi-marathon",
+  "short_name": "Demi",
+  "lang": "fr-CA",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#fff6f7",
+  "theme_color": "#e2264f",
+  "icons": [
+    { "src": "icons/icon-1.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}
