@@ -470,7 +470,7 @@ function sessMeta(s){if(s.kind==='strength')return `${STR[s.ex].min} min · tapi
   if(s.kind==='bike')return s.done&&s.log&&s.log.sec?`Fait : ${fdur(s.log.sec)}`:`${fdur(stepTotals(s.steps,st.set.easy).sec)} · base d'entraînement`;
   if(s.extra)return s.log?`${s.log.km} km · ${fdur(s.log.sec)}`:'';const t=stepTotals(s.steps,st.set.easy);return `≈ ${r1(t.km)} km · ${fdur(t.sec)}`}
 function cardHTML(s){const T=TYPES[s.type]||TYPES.easy;
-  const adj=s.adj?`<span class="tag">${s.adj==='allure'?'ajustée':'allégée'}</span>`:'';
+  const adj=s.adj?`<span class="tag">${s.adj==='allure'?'ajustée':s.adj==='reorg'?'réorganisée':'allégée'}</span>`:'';
   const pend=s.done&&!s.extra&&s.log&&s.log.rpe==null?'<span class="tag">à évaluer</span>':'';
   return `<button class="card${s.done?' done':''}${s.skipped?' skip':''}" style="--c:var(${T.c})" data-open="${esc(s.id)}"><div class="t">${esc(s.title)}${adj}${pend}</div><div class="m">${esc(s.kind!=='bike'&&s.done&&s.log&&s.log.km?`Fait : ${s.log.km} km · ${s.log.paceSec?fpace(s.log.paceSec)+' /km':''}`:sessMeta(s))}</div></button>`}
 
@@ -705,6 +705,43 @@ function adjustSession(s,f,noQ){if(!s.orig)s.orig={type:s.type,title:s.title,ste
   if(noQ&&(QUALITY.includes(o.type)||o.type==='strides')){const m=Math.max(20,Math.round(stepTotals(o.steps,st.set.easy).sec/60*f/5)*5);s.steps=easy(m);s.type='easy';s.title=`Facile ${m} min`}
   else{s.steps=scaleSteps(o.steps,f);s.type=o.type;const tt=stepTotals(s.steps,st.set.easy);s.title=o.type==='long'?`Sortie longue ${r1(tt.km)} km`:(o.type==='runwalk'||QUALITY.includes(o.type)||o.type==='strides')?o.title:`Facile ${Math.round(tt.sec/60)} min`}
   s.adj='bilan'}
+/* Réorganisation de la suite selon les séances manquées (appelée par le bilan du lundi) */
+function setBase(s,type,title,steps){s.orig={type,title,steps};Object.assign(s,{type,title,steps,adj:'reorg'})}
+function capLongs(w,out){const E=st.set.easy;
+  const last=st.sessions.filter(s=>s.type==='long'&&s.done&&!s.skipped&&s.log&&s.log.km>0&&s.week<=w).sort((a,b)=>a.date<b.date?1:-1)[0];
+  const first=st.sessions.filter(s=>s.type==='long').sort((a,b)=>a.week-b.week)[0];
+  const lastKm=last?last.log.km:Math.max(3,(first?stepTotals((first.orig||first).steps,E).km:5)-1),lastW=w;let n=0,maxKm=0;
+  st.sessions.filter(s=>s.type==='long'&&!s.done&&s.week>w).sort((a,b)=>a.week-b.week).forEach(s=>{
+    const base=s.orig||s,planned=stepTotals(base.steps,E).km,allowed=lastKm+1*(s.week-lastW);
+    if(planned>allowed+0.3){const km=Math.max(3,Math.round(allowed*2)/2);setBase(s,'long',`Sortie longue ${km} km`,longRun(km));n++;maxKm=Math.max(maxKm,km)}
+    else maxKm=Math.max(maxKm,planned)});
+  if(n)out.push(last?`Sorties longues recalculées à partir de ta dernière longue faite (${r1(lastKm)} km) : +1 km environ par semaine, sans rattrapage (${n} semaine${n>1?'s':''} ajustée${n>1?'s':''}).`:`Sortie longue manquée : on reprend à ${r1(lastKm+1)} km la semaine prochaine, puis +1 km environ par semaine, sans rattrapage (${n} semaine${n>1?'s':''} ajustée${n>1?'s':''}).`);
+  if(n&&maxKm<16)out.push(`Ta plus longue sortie prévue avant le demi est maintenant de ${r1(maxKm)} km. Si d'autres longues sont manquées, pense à repousser la date de course dans Réglages.`)}
+function reorganize(w,pct){const out=[],E=st.set.easy,l=st.sessions.filter(s=>s.week===w&&!s.extra),miss=l.filter(s=>!s.done),nw=w+1;
+  const nx=st.sessions.filter(s=>s.week===nw&&!s.done);if(!nx.length)return out;
+  const race=nx.some(s=>s.type==='race'),nph=phaseOf(nw,maxWeek()),ncut=nw%4===0;
+  const slot=s=>s.id.split('-')[1];
+  // 1. Séance clé manquée : on la refait au lieu de sauter à la suivante
+  const km=miss.find(s=>s.kind==='run'&&slot(s)==='1'),nk=nx.find(s=>s.kind==='run'&&slot(s)==='1');
+  if(km&&nk&&!race&&nph!=='Affûtage'&&!ncut){const src=km.orig||km;if(src.title!==nk.title){setBase(nk,src.type,src.title,src.steps);out.push(`Séance clé manquée (${src.title}) : on la refait mardi prochain au lieu de passer à la suivante.`)}}
+  // 2. Sorties longues : progression recalculée selon la dernière longue faite
+  capLongs(w,out);
+  // 3. Plusieurs sorties faciles manquées : reprise un peu plus courte
+  const em=miss.filter(s=>s.kind==='run'&&s.type==='easy').length;
+  if(em>=2&&pct>=0.5){nx.filter(s=>s.kind==='run'&&s.type==='easy').forEach(s=>{const b=s.orig||s,st2=scaleSteps(b.steps,0.9);setBase(s,'easy',`Facile ${Math.round(stepTotals(st2,E).sec/60)} min`,st2)});
+    out.push(`${em} sorties faciles manquées : celles de la semaine prochaine sont raccourcies d'environ 10 % pour reprendre le rythme sans surcharge.`)}
+  // 4. Renfo manqués : renfo express ajouté
+  const sm=miss.filter(s=>s.kind==='strength').length,allN=st.sessions.filter(s=>s.week===nw);
+  const day=[2,3,1].find(d=>!allN.some(s=>s.kind==='strength'&&s.date===addD(st.set.start,(nw-1)*7+d)));
+  if(sm>=2&&!race&&day!=null&&!st.sessions.some(s=>s.id.startsWith(`w${nw}-x-express`))){
+    st.sessions.push({id:`w${nw}-x-express`,date:addD(st.set.start,(nw-1)*7+day),week:nw,kind:'strength',type:'strength',ex:'A',title:'Renfo express hanches (2 séries)',min:20,adj:'reorg'});
+    out.push(`${sm} séances de renfo manquées : un renfo express de 20 min (hanches et fessiers, 2 séries) est ajouté ${DAYS_L[day]}, après ta course. C'est ce qui protège le plus tes genoux.`)}
+  // 5. Vélo à intervalles manqué : on le garde pour la semaine prochaine
+  const bm=miss.find(s=>s.kind==='bike'&&/intervalles|soutenu/i.test(s.title)),nb=nx.find(s=>s.kind==='bike'&&slot(s)==='2');
+  if(bm&&nb&&!race&&nph!=='Affûtage'&&!ncut&&!/intervalles|soutenu/i.test(nb.title)){const src=bm.orig||bm;setBase(nb,'bike',src.title,src.steps);nb.kind='bike';out.push(`Vélo ${src.title.replace(/^Vélo /,'')} manqué : il remplace le vélo d'endurance de mercredi prochain.`)}
+  if(miss.length&&!out.length)out.push('Les séances manquées n\'ont pas besoin d\'être rattrapées : la suite du plan reste la même.');
+  return out}
+
 function computeBilan(w){const l=st.sessions.filter(s=>s.week===w&&!s.extra),ok=s=>s.done&&!s.skipped,ex=st.sessions.filter(s=>s.week===w&&s.extra&&s.done);
   const runs=l.filter(s=>s.kind==='run'),bikes=l.filter(s=>s.kind==='bike'),strs=l.filter(s=>s.kind==='strength');
   const rated=[...l,...ex].filter(s=>ok(s)&&s.log&&s.log.rpe!=null);
@@ -714,6 +751,7 @@ function computeBilan(w){const l=st.sessions.filter(s=>s.week===w&&!s.extra),ok=
     rpe:rated.length?r1(rated.reduce((a,s)=>a+s.log.rpe,0)/rated.length):null,knee:Math.max(0,...rated.map(s=>s.log.knee||0)),sci:Math.max(0,...rated.map(s=>s.log.sciatic||0)),
     hardEasy:rated.filter(s=>['easy','long'].includes(s.type)&&s.log.rpe>=7).length,quests:weekQuests(w).filter(q=>q.done).length};
   const pain=Math.max(b.knee,b.sci),pct=b.total?b.done/b.total:0,prev=(st.bilans||{})[w-1];b.pct=Math.round(pct*100);
+  b.reorg=reorganize(w,pct);if(b.reorg.length)st.adj.unshift({date:today(),level:'reorg',text:`Semaine ${w+1} réorganisée : `+b.reorg.join(' ')});
   const next=st.sessions.filter(s=>s.week===w+1&&s.kind==='run'&&!s.done&&s.type!=='race');
   if(pain>=5){b.level='rouge';b.verdict='Semaine à surveiller';b.msg=`Tu as noté une douleur jusqu'à ${pain}/10. La semaine prochaine est allégée de 30 % et sans intensité, pour laisser le corps récupérer.`;next.forEach(s=>adjustSession(s,0.7,true))}
   else if(pain===4){b.level='orange';b.verdict='Prudence';b.msg='Une douleur de 4/10 est apparue. La semaine prochaine garde son volume à 85 %, sans intensité.';next.forEach(s=>adjustSession(s,0.85,true))}
@@ -734,6 +772,7 @@ function showBilan(w,fresh){const b=(st.bilans||{})[w];if(!b)return;const g=game
   <div class="stats"><div class="stat"><b>${b.pct} %</b><span>${b.done}/${b.total} séances</span></div><div class="stat"><b>${b.kmDone}</b><span>km sur ${b.kmPlan}</span></div><div class="stat"><b>${b.rpe??'–'}</b><span>effort moyen</span></div></div>
   <ul class="log"><li>Course : ${b.runs[0]}/${b.runs[1]} · Vélo : ${b.bikes[0]}/${b.bikes[1]} · Renfo et yoga : ${b.strs[0]}/${b.strs[1]}</li><li>Douleur max : genou ${b.knee}/10 · sciatique ${b.sci}/10</li><li>Quêtes réussies : ${b.quests}/3</li></ul>
   <div class="note${b.level==='vert'?'':' plain'}">${esc(b.msg)}</div>
+  ${b.reorg&&b.reorg.length?`<h2 style="font-size:20px">La suite, réorganisée</h2><ul class="log">${b.reorg.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}
   ${st.claude&&st.claude.texte?`<p class="small">Claude t'a aussi laissé un mot : onglet Suivi.</p>`:''}
   <div class="row"><button class="btn acc" data-close>Continuer</button></div>`);
   if(fresh&&b.level==='vert')confetti()}
@@ -770,7 +809,8 @@ function openSession(id){const s=st.sessions.find(x=>x.id===id);if(!s)return;con
   else if(s.extra)body=`<p>${esc(s.log.name)} · ${s.log.km} km · ${fdur(s.log.sec)}</p>`;
   else if(s.kind==='bike')body=`<p class="small">${fdur(stepTotals(s.steps,st.set.easy).sec)} sur ta base d'entraînement</p>${stepList(s.steps,st.set.easy,s.id)}<p class="small">${esc(s.note||'')}</p>`;
   else{const t=stepTotals(s.steps,st.set.easy);body=`<p class="small">≈ ${r1(t.km)} km · ${fdur(t.sec)}</p>${stepList(s.steps,st.set.easy,s.id)}${s.note?`<p class="small">${esc(s.note)}</p>`:''}`;
-    if(s.adj&&s.orig)body+=`<div class="note">Séance ${s.adj==='rouge'||s.adj==='orange'?'allégée à cause de la douleur':'allégée pour récupérer'}. Prévu à l'origine : ${esc(s.orig.title)}.</div>`}
+    if(s.adj==='reorg')body+=`<div class="note">Séance réorganisée par le bilan du lundi, selon les séances manquées la semaine d'avant.</div>`;
+    else if(s.adj&&s.orig)body+=`<div class="note">Séance ${s.adj==='rouge'||s.adj==='orange'?'allégée à cause de la douleur':'allégée pour récupérer'}. Prévu à l'origine : ${esc(s.orig.title)}.</div>`}
   if(s.log&&s.log.rpe!=null)body+=`<div class="note plain">Effort ${s.log.rpe}/10 · genou ${s.log.knee}/10 · sciatique ${s.log.sciatic}/10${s.log.km?` · ${s.log.km} km${s.log.paceSec?' à '+fpace(s.log.paceSec)+' /km':''}`:''}</div>`;
   const chips=DAYS.map((d,i)=>{const date=addD(mon,i);return `<button data-move="${i}" aria-pressed="${date===s.date}">${d}<br>${pd(date).getDate()}</button>`}).join('');
   openSheet(`<p class="sub">${esc(fdate(s.date))} · ${esc(T.name)}</p><h2 style="margin-top:2px">${esc(s.title)}</h2>${body}
